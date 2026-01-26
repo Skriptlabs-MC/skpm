@@ -1,9 +1,12 @@
 package dev.skriptlabs.skpm;
 
-import org.bukkit.command.*;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandExecutor;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.List;
 
 public class SkpmCommand implements CommandExecutor, TabCompleter {
@@ -18,28 +21,35 @@ public class SkpmCommand implements CommandExecutor, TabCompleter {
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
 
         if (args.length == 0) {
-            sender.sendMessage("§bSkriptLabs SKPM §7- Package Manager");
-            sender.sendMessage("§7/skpm list §8- List packages");
-            sender.sendMessage("§7/skpm repo §8- Show repository info");
+            sender.sendMessage("§bSkriptLabs SKPM");
+            sender.sendMessage("§7- Package Manager");
+            sender.sendMessage("");
+            sender.sendMessage("§f/skpm list §7- List packages");
+            sender.sendMessage("§f/skpm repo §7- Show repository info");
             return true;
         }
 
-        if (args[0].equalsIgnoreCase("repo")) {
-            sender.sendMessage("§bSkriptLabs Official Repository");
-            sender.sendMessage("§7URL: §f" + plugin.getConfig().getString("repo-url"));
-            sender.sendMessage("§7Status: §aOnline (probably)");
-            return true;
-        }
+        switch (args[0].toLowerCase()) {
+            case "list":
+                sender.sendMessage("§aListing packages...");
+                // ileride buraya index.json fetch koyarsın
+                return true;
 
-        sender.sendMessage("§cUnknown subcommand.");
-        return true;
+            case "repo":
+                sender.sendMessage("§aRepository: https://raw.githubusercontent.com/SkriptLabs-MC/skpm-skripts/main/index.json");
+                return true;
+
+            default:
+                sender.sendMessage("§cUnknown subcommand.");
+                return true;
+        }
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) {
-            return List.of("list", "repo");
+            return Arrays.asList("list", "repo");
         }
-        return Collections.emptyList();
+        return List.of();
     }
 }

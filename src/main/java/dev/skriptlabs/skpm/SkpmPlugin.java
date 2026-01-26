@@ -4,22 +4,22 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 public class SkpmPlugin extends JavaPlugin {
 
-    private static SkpmPlugin instance;
-
     @Override
     public void onEnable() {
-        instance = this;
-
         saveDefaultConfig();
 
-        SkpmCommand command = new SkpmCommand(this);
-        getCommand("skpm").setExecutor(command);
-        getCommand("skpm").setTabCompleter(command);
+        SkpmCommand cmd = new SkpmCommand(this);
 
-        getLogger().info("[SkriptLabs/SKPM] Enabled. Repo connection pending.");
+        if (getCommand("skpm") != null) {
+            getCommand("skpm").setExecutor(cmd);
+            getCommand("skpm").setTabCompleter(cmd);
+        }
+
+        getLogger().info("SKPM enabled.");
     }
 
-    public static SkpmPlugin get() {
-        return instance;
+    @Override
+    public void onDisable() {
+        getLogger().info("SKPM disabled.");
     }
 }
