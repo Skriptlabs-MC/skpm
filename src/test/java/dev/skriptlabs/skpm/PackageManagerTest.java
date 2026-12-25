@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
@@ -52,7 +53,7 @@ class PackageManagerTest {
         packages = manager(null);
         files.put("/index.json", "{\"shop\":{\"version\":\"1.0\",\"short\":\"A shop\"},"
                 + "\"economy\":{\"version\":\"1.0\"},\"../evil\":{\"version\":\"1.0\"}}");
-        publish("economy", "1.0", "\"shop\"");
+        publish("economy", "1.0", "");
         publish("shop", "1.0", "\"economy\"");
     }
 
@@ -90,13 +91,18 @@ class PackageManagerTest {
     }
 
     @Test
-    void installsDependenciesFirstEvenWhenCircular() throws Exception {
+    void installsDependenciesFirst() throws Exception {
         var names = packages.download("shop", packages.fetchIndex().entries()).stream().map(Download::name).toList();
         assertEquals(List.of("economy", "shop"), names);
 
         install("shop");
         assertEquals("shop 1.0", Files.readString(scripts.resolve("shop.sk")));
         assertEquals(List.of("shop"), packages.dependents("economy"));
+
+        publish("a", "1.0", "\"b\"");
+        publish("b", "1.0", "\"a\"");
+        files.put("/index.json", "{\"a\":{\"version\":\"1\"},\"b\":{\"version\":\"1\"}}");
+        assertThrows(IOException.class, () -> install("a"));
     }
 
     @Test
@@ -105,8 +111,11 @@ class PackageManagerTest {
         assertThrows(IOException.class, () -> packages.download("../evil", index));
         publish("shop", "1.0", "\"nope\"");
         assertThrows(IOException.class, () -> packages.download("shop", index));
-        files.put("/packages/shop/package.json", "[not json");
-        assertThrows(IOException.class, () -> packages.download("shop", index));
+        for (String broken : List.of("[not json", "{}", "null", "{\"version\":\"1\",\"depends\":[null]}",
+                "{\"version\":\"1\",\"pluginDepends\":{\"Skript\":null}}", "{\"version\":\"1\",\"depends\":\"x\"}")) {
+            files.put("/packages/shop/package.json", broken);
+            assertThrows(IOException.class, () -> packages.download("shop", index), broken);
+        }
         assertFalse(packages.isInstalled(".."));
     }
 
@@ -122,6 +131,55 @@ class PackageManagerTest {
         install("economy");
         assertEquals("my edit", Files.readString(scripts.resolve("economy.sk.bak")));
         assertEquals("economy 1.1", Files.readString(scripts.resolve("economy.sk")));
+
+        Files.writeString(scripts.resolve("economy.sk"), "second edit");
+        install("economy");
+        assertEquals("my edit", Files.readString(scripts.resolve("economy.sk.bak")), "never overwritten");
+        assertEquals("second edit", Files.readString(scripts.resolve("economy.sk.bak2")));
+    }
+
+    @Test
+    void enabledScriptWinsOverDisabledCopy() throws Exception {
+        install("economy");
+        Files.move(scripts.resolve("economy.sk"), scripts.resolve("-economy.sk"));
+        Files.writeString(scripts.resolve("economy.sk"), "my edit");
+        assertFalse(packages.isDisabled("economy"));
+        assertEquals(1, packages.remove("economy").size());
+        assertEquals("my edit", Files.readString(scripts.resolve("economy.sk.bak")));
+    }
+
+    @Test
+    void damagedRecordIsRepairedByUpdate() throws Exception {
+        install("shop");
+        Files.writeString(dir.resolve("packages/economy/package.json"), "");
+        Files.delete(dir.resolve("packages/economy/main.sk"));
+        var index = packages.fetchIndex().entries();
+        assertEquals(Map.of("economy", "1.0"), packages.outdated(index));
+        assertEquals(List.of(), packages.conflicts(packages.download("shop", index)));
+        install("economy");
+        assertEquals("1.0", packages.installed().get("economy").version);
+    }
+
+    @Test
+    void stalledDownloadTimesOut() throws Exception {
+        server.createContext("/index.json", exchange -> {
+            exchange.sendResponseHeaders(200, 100);
+            exchange.getResponseBody().write('{');
+            exchange.getResponseBody().flush();
+        });
+        packages = new PackageManager(scripts, dir, "http://127.0.0.1:" + server.getAddress().getPort(),
+                Duration.ofMillis(300), null);
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertThrows(IOException.class, () -> packages.fetchIndex()));
+    }
+
+    @Test
+    void readsCommands() {
+        String script = "\uFEFFcommand /A <text>:\n    aliases: /b, c # short\ncommand /{@cmd}:\n    aliases:\n"
+                + "    trigger:\n";
+        assertEquals(Set.of("a", "b", "c"), PackageManager.commands(script.getBytes(StandardCharsets.UTF_8)));
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> PackageManager.commands("\n".repeat(1_000_000).getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test
@@ -137,7 +195,7 @@ class PackageManagerTest {
     @Test
     void removeDeletesEverything() throws Exception {
         install("economy");
-        assertNull(packages.remove("economy"));
+        assertEquals(List.of(), packages.remove("economy"));
         assertFalse(packages.isInstalled("economy"));
         assertFalse(Files.exists(scripts.resolve("economy.sk")));
         assertFalse(Files.exists(dir.resolve("packages/economy")));
@@ -177,10 +235,7 @@ class PackageManagerTest {
                 Base64.getEncoder().encodeToString(keys.getPublic().getEncoded())));
         assertThrows(IOException.class, () -> packages.fetchIndex().entries());
 
-        Signature signer = Signature.getInstance("Ed25519");
-        signer.initSign(keys.getPrivate());
-        signer.update(files.get("/index.json").getBytes());
-        files.put("/index.json.sig", Base64.getEncoder().encodeToString(signer.sign()) + "\n");
+        sign(keys);
         var index = packages.fetchIndex().entries();
         // The index carries no hashes here, so the signature would say nothing about the files.
         assertThrows(IOException.class, () -> packages.download("economy", index));
@@ -190,19 +245,59 @@ class PackageManagerTest {
         assertThrows(GeneralSecurityException.class, () -> PackageManager.parsePublicKey("nonsense!"));
     }
 
+    private void publishWithHashes(String version) throws Exception {
+        publish("economy", version, "");
+        files.put("/index.json", "{\"economy\":{\"version\":\"" + version + "\",\"sha256\":{\"package.json\":\""
+                + sha256(files.get("/packages/economy/package.json")) + "\",\"main.sk\":\""
+                + sha256("economy " + version) + "\"}}}");
+    }
+
     @Test
     void usesCacheOnlyWhenRepositoryIsUnreachable() throws Exception {
-        publish("economy", "1.0", "");
+        publishWithHashes("1.0");
         install("economy");
         packages.remove("economy");
-        files.remove("/index.json");
-        assertThrows(IOException.class, () -> packages.fetchIndex().entries(), "a 404 is an answer");
+        String index = files.remove("/index.json");
+        assertThrows(IOException.class, () -> packages.fetchIndex(), "a 404 is an answer");
 
+        files.put("/index.json", index);
         server.stop(0);
         assertTrue(packages.fetchIndex().cached());
         install("economy");
         assertTrue(packages.isInstalled("economy"));
-        assertThrows(IOException.class, () -> install("shop"), "never downloaded before");
+
+        var elsewhere = new PackageManager(scripts, dir, "http://127.0.0.1:1", Duration.ofSeconds(1), null);
+        assertThrows(IOException.class, elsewhere::fetchIndex, "another repository has its own cache");
+    }
+
+    @Test
+    void neverMixesCachedVersions() throws Exception {
+        publishWithHashes("1.0");
+        install("economy");
+        publishWithHashes("2.0");
+        packages.fetchIndex();
+        server.stop(0);
+        assertThrows(IOException.class, () -> install("economy"));
+        assertEquals("1.0", packages.installed().get("economy").version);
+    }
+
+    @Test
+    void rejectsSignedRollback() throws Exception {
+        KeyPair keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        packages = manager(keys.getPublic());
+        publishWithHashes("2.0");
+        sign(keys);
+        packages.fetchIndex();
+        publishWithHashes("1.0");
+        sign(keys);
+        assertThrows(IOException.class, () -> packages.fetchIndex());
+    }
+
+    private void sign(KeyPair keys) throws Exception {
+        Signature signer = Signature.getInstance("Ed25519");
+        signer.initSign(keys.getPrivate());
+        signer.update(files.get("/index.json").getBytes());
+        files.put("/index.json.sig", Base64.getEncoder().encodeToString(signer.sign()) + "\n");
     }
 
     @Test

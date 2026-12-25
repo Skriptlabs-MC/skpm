@@ -17,7 +17,7 @@ Its goal is simple: stop manually downloading ZIP files, moving folders, and res
 - 🛠️ Developer-friendly architecture  
 - ⚔️ Refuses packages that conflict with an installed one  
 - 🔐 Verifies downloads against the hashes, and optionally the signature, of the repository index  
-- 📦 Keeps a cache, so known packages install while the repository is offline  
+- 📦 Keeps a cache, so packages downloaded before still install while the repository is offline  
 - 🔔 Tells admins about package updates  
 - 🧠 Recommends packages based on what is installed  
 - 🌐 Shows ratings and download counts from the website  
@@ -56,7 +56,7 @@ Requires a Spigot or Paper server 1.20+ with [Skript](https://github.com/SkriptL
 All commands need the `skpm.admin` permission, which operators have by default.
 
 Scripts are installed to `plugins/Skript/scripts/skpm/`. If you edited an installed script, updating or removing it
-saves your version next to it as `<package>.sk.bak`.
+saves your version next to it as `<package>.sk.bak`, then `.bak2` and so on.
 
 ---
 

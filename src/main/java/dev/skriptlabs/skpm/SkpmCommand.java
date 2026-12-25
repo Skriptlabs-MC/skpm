@@ -229,7 +229,11 @@ public class SkpmCommand implements CommandExecutor, TabCompleter {
             }
             for (Map.Entry<String, Collection<Download>> entry : updates.entrySet()) {
                 if (!entry.getValue().isEmpty()) {
-                    apply(sender, entry.getKey(), entry.getValue());
+                    try {
+                        apply(sender, entry.getKey(), entry.getValue());
+                    } catch (IOException e) {
+                        fail(sender, e);
+                    }
                 }
             }
         }, () -> busy = false);
@@ -254,19 +258,20 @@ public class SkpmCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage("§e" + download.name() + " has a scan risk of " + risk
                         + "/100. Read the script before you rely on it.");
             }
-            Path backup = packages.install(download);
+            List<Path> backups = packages.install(download);
             if (!packages.isDisabled(download.name())) {
                 skript("reload", download.name());
             }
             sender.sendMessage("§aInstalled " + download.name() + " " + download.info().version + ".");
-            reportBackup(sender, backup);
+            reportBackups(sender, backups);
         }
         sender.sendMessage("§7Skript reports script errors in the console.");
     }
 
     private void remove(CommandSender sender, String name) {
         try {
-            if (!packages.isInstalled(name)) {
+            // Not isInstalled(), which also finds "Shop" for "shop" on a disk that ignores case.
+            if (!packages.installed().containsKey(name)) {
                 sender.sendMessage("§c" + name + " is not installed.");
                 return;
             }
@@ -279,9 +284,9 @@ public class SkpmCommand implements CommandExecutor, TabCompleter {
                 // Unloads the script. Skript cannot unload a file that is already gone.
                 skript("disable", name);
             }
-            Path backup = packages.remove(name);
+            List<Path> backups = packages.remove(name);
             sender.sendMessage("§aRemoved " + name + ".");
-            reportBackup(sender, backup);
+            reportBackups(sender, backups);
         } catch (IOException e) {
             fail(sender, e);
         } finally {
@@ -329,8 +334,8 @@ public class SkpmCommand implements CommandExecutor, TabCompleter {
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "skript " + action + " " + SCRIPT_FOLDER + "/" + name);
     }
 
-    private void reportBackup(CommandSender sender, Path backup) {
-        if (backup != null) {
+    private void reportBackups(CommandSender sender, List<Path> backups) {
+        for (Path backup : backups) {
             sender.sendMessage("§eThe script had local changes. Old version saved as " + backup + ".");
         }
     }
@@ -365,14 +370,14 @@ public class SkpmCommand implements CommandExecutor, TabCompleter {
     private <T> void async(CommandSender sender, Callable<T> work, Result<T> result, Runnable cleanup) {
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
             T value = null;
-            Exception error = null;
+            Throwable error = null;
             try {
                 value = work.call();
-            } catch (Exception e) {
+            } catch (Throwable e) { // Even an OutOfMemoryError must reach cleanup.
                 error = e;
             }
             T finalValue = value;
-            Exception finalError = error;
+            Throwable finalError = error;
             if (!plugin.isEnabled()) {
                 return;
             }
@@ -383,7 +388,7 @@ public class SkpmCommand implements CommandExecutor, TabCompleter {
                     } else {
                         result.accept(finalValue);
                     }
-                } catch (IOException e) {
+                } catch (Exception e) {
                     fail(sender, e);
                 } finally {
                     cleanup.run();
@@ -392,7 +397,7 @@ public class SkpmCommand implements CommandExecutor, TabCompleter {
         });
     }
 
-    private void fail(CommandSender sender, Exception error) {
+    private void fail(CommandSender sender, Throwable error) {
         // Some network exceptions, such as ConnectException, carry no message.
         sender.sendMessage("§cFailed: " + (error.getMessage() == null ? error.toString() : error.getMessage()));
         if (!(error instanceof IOException)) {

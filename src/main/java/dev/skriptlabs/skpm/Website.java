@@ -37,7 +37,7 @@ class Website {
     }
 
     Stats stats(String name) throws IOException, InterruptedException {
-        HttpResponse<String> response = http.send(request("/api/v1/packages/" + name).build(),
+        HttpResponse<String> response = PackageManager.send(http, request("/api/v1/packages/" + name).build(),
                 HttpResponse.BodyHandlers.ofString());
         Stats stats;
         try {
@@ -55,7 +55,7 @@ class Website {
             throws IOException, InterruptedException {
         String body = gson.toJson(Map.of("id", id, "skpm", skpm, "skript", skript, "server", server,
                 "packages", packages));
-        HttpResponse<Void> response = http.send(request("/api/v1/telemetry")
+        HttpResponse<Void> response = PackageManager.send(http, request("/api/v1/telemetry")
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.discarding());
         if (response.statusCode() != 204) {

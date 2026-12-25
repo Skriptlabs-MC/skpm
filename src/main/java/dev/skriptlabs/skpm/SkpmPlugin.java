@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.PublicKey;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -43,6 +44,13 @@ public class SkpmPlugin extends JavaPlugin implements Listener {
 
         String repoUrl = url("repo-url");
         String siteUrl = url("site-url");
+        for (String url : siteUrl.isEmpty() ? List.of(repoUrl) : List.of(repoUrl, siteUrl)) {
+            if (!url.matches("https?://[^\\s/]\\S*")) {
+                getLogger().severe("config.yml has an invalid URL: '" + url + "'. SKPM stays off.");
+                getServer().getPluginManager().disablePlugin(this);
+                return;
+            }
+        }
         Duration timeout = Duration.ofMillis(Math.max(1, getConfig().getInt("timeout")));
         Path scripts = getServer().getPluginManager().getPlugin("Skript").getDataFolder().toPath()
                 .resolve("scripts").resolve(SkpmCommand.SCRIPT_FOLDER);
@@ -73,7 +81,9 @@ public class SkpmPlugin extends JavaPlugin implements Listener {
     }
 
     private String url(String key) {
-        return getConfig().getString(key, "").replaceAll("/+$", "");
+        // Without a fallback argument, getString() also finds defaults for keys that an older config.yml lacks.
+        String value = getConfig().getString(key);
+        return value == null ? "" : value.trim().replaceAll("/+$", "");
     }
 
     private void checkForUpdates() {

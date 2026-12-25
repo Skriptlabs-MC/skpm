@@ -33,9 +33,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -100,7 +105,7 @@ class PackageManager {
     private static final Pattern VERSION = Pattern.compile("\\d+(\\.\\d+)*");
     private static final Pattern MINIMUM = Pattern.compile("(>=)?\\s*v?\\d.*");
     private static final Pattern COMMAND = Pattern.compile(
-            "^(?:command\\s+/?([^\\s:<\\[]+)|\\s+aliases:\\s*(.+))", Pattern.MULTILINE | Pattern.CASE_INSENSITIVE);
+            "^(?:command[ \\t]+/?([^\\s:<\\[]+)|[ \\t]+aliases:[ \\t]*([^#\\r\\n]+))", Pattern.MULTILINE | Pattern.CASE_INSENSITIVE);
 
     private final Gson gson = new Gson();
     private final HttpClient http;
@@ -115,7 +120,8 @@ class PackageManager {
     PackageManager(Path scriptsDir, Path dataDir, String repoUrl, Duration timeout, PublicKey publicKey) {
         this.scriptsDir = scriptsDir;
         this.packagesDir = dataDir.resolve("packages");
-        this.cacheDir = dataDir.resolve("cache");
+        // One cache per repository, so that a new repo-url never gets files of the old one.
+        this.cacheDir = dataDir.resolve("cache").resolve(sha256(repoUrl.getBytes(StandardCharsets.UTF_8)));
         this.publicKey = publicKey;
         this.repoUrl = repoUrl;
         this.timeout = timeout;
@@ -147,10 +153,31 @@ class PackageManager {
         entries.entrySet().removeIf(item -> !NAME.matcher(item.getKey()).matches() || item.getValue() == null
                 || item.getValue().version == null || item.getValue().tags == null || item.getValue().sha256 == null);
         if (!cached) {
+            if (publicKey != null) {
+                rejectRollback(entries);
+            }
             writeCache("/index.json", json);
             writeCache("/index.json.sig", signature);
         }
         return new Index(entries, cached);
+    }
+
+    /** An old index still has a valid signature, so replaying one could hide updates. */
+    private void rejectRollback(Map<String, IndexEntry> entries) throws IOException {
+        Path file = cacheDir.resolve("index.json");
+        if (!Files.exists(file)) {
+            return;
+        }
+        Map<String, IndexEntry> known = parse(Files.readAllBytes(file), new TypeToken<TreeMap<String, IndexEntry>>() {
+        }, "cached index.json");
+        for (Map.Entry<String, IndexEntry> item : entries.entrySet()) {
+            IndexEntry before = known.get(item.getKey());
+            if (before != null && before.version != null
+                    && compareVersions(item.getValue().version, before.version) < 0) {
+                throw new IOException("The repository sent an index that is older than the last one (" + item.getKey()
+                        + " went from " + before.version + " to " + item.getValue().version + ").");
+            }
+        }
     }
 
     PackageInfo fetchInfo(String name, Map<String, IndexEntry> index) throws IOException, InterruptedException {
@@ -167,8 +194,11 @@ class PackageManager {
 
     private void download(String name, Map<String, IndexEntry> index, Map<String, Download> result, Set<String> seen)
             throws IOException, InterruptedException {
-        if (!seen.add(name)) {
+        if (result.containsKey(name)) {
             return;
+        }
+        if (!seen.add(name)) {
+            throw new IOException("Package '" + name + "' depends on itself through its dependencies.");
         }
         byte[] json = fetchFile(name, "package.json", index);
         PackageInfo info = parseInfo(json, name);
@@ -191,21 +221,25 @@ class PackageManager {
             throw new IOException("The signed index has no hash for " + name + "/" + file + ".");
         }
         String path = "/packages/" + name + "/" + file;
+        if (expected == null) {
+            // Without a hash there is no telling which version a cached file belongs to.
+            return get(path);
+        }
         byte[] content;
-        boolean cached = false;
         try {
             content = get(path);
         } catch (UnreachableException e) {
             content = readCache(path, e);
-            cached = true;
+            if (!expected.equalsIgnoreCase(sha256(content))) {
+                throw e;
+            }
+            return content;
         }
-        if (expected != null && !expected.equalsIgnoreCase(sha256(content))) {
+        if (!expected.equalsIgnoreCase(sha256(content))) {
             throw new IOException(name + "/" + file + " does not match the index. If the package was updated just now,"
                     + " try again in a few minutes.");
         }
-        if (!cached) {
-            writeCache(path, content);
-        }
+        writeCache(path, content);
         return content;
     }
 
@@ -213,7 +247,7 @@ class PackageManager {
         HttpRequest request = HttpRequest.newBuilder(URI.create(repoUrl + path)).timeout(timeout).build();
         HttpResponse<byte[]> response;
         try {
-            response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            response = send(http, request, HttpResponse.BodyHandlers.ofByteArray());
         } catch (IOException e) {
             throw new UnreachableException("Cannot reach " + request.uri(), e);
         }
@@ -226,6 +260,21 @@ class PackageManager {
         return response.body();
     }
 
+    /** Like {@link HttpClient#send}, whose timeout ends with the headers, but also limits the time for the body. */
+    static <T> HttpResponse<T> send(HttpClient http, HttpRequest request, HttpResponse.BodyHandler<T> handler)
+            throws IOException, InterruptedException {
+        CompletableFuture<HttpResponse<T>> response = http.sendAsync(request, handler);
+        try {
+            return response.get(request.timeout().orElseThrow().toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new IOException("Timed out: " + request.uri(), e);
+        } catch (ExecutionException e) {
+            throw new IOException("Cannot reach " + request.uri(), e.getCause());
+        } finally {
+            response.cancel(true);
+        }
+    }
+
     private byte[] readCache(String path, UnreachableException reason) throws IOException {
         Path file = cacheDir.resolve(path.substring(1));
         if (!Files.exists(file)) {
@@ -236,11 +285,19 @@ class PackageManager {
 
     private void writeCache(String path, byte[] content) throws IOException {
         Path file = cacheDir.resolve(path.substring(1));
+        write(file, content);
+    }
+
+    /** Moves the file into place, so that a crash, a full disk or a concurrent reader never meets half a file. */
+    private static void write(Path file, byte[] content) throws IOException {
         Files.createDirectories(file.getParent());
-        // Moved into place, because a list command may read the cache while an update check writes it.
-        Path temporary = Files.createTempFile(cacheDir, "download", ".tmp");
-        Files.write(temporary, content);
-        Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+        Path temporary = Files.createTempFile(file.getParent(), "download", ".tmp");
+        try {
+            Files.write(temporary, content);
+            Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
     }
 
     static PublicKey parsePublicKey(String base64) throws GeneralSecurityException {
@@ -279,7 +336,8 @@ class PackageManager {
     private PackageInfo parseInfo(byte[] json, String name) throws IOException {
         PackageInfo info = parse(json, TypeToken.get(PackageInfo.class), name + "/package.json");
         if (info.version == null || info.depends == null || info.conflicts == null || info.pluginDepends == null
-                || info.security == null) {
+                || info.security == null || Stream.of(info.depends, info.conflicts, info.pluginDepends.values())
+                        .flatMap(Collection::stream).anyMatch(Objects::isNull)) {
             throw new IOException("Invalid " + name + "/package.json: incomplete");
         }
         return info;
@@ -313,8 +371,14 @@ class PackageManager {
             names = dirs.map(dir -> dir.getFileName().toString()).filter(this::isInstalled).toList();
         }
         for (String name : names) {
-            byte[] json = Files.readAllBytes(packagesDir.resolve(name).resolve("package.json"));
-            result.put(name, parseInfo(json, name));
+            try {
+                result.put(name, parseInfo(Files.readAllBytes(packagesDir.resolve(name).resolve("package.json")), name));
+            } catch (IOException e) {
+                // Version 0 makes the next update repair a damaged record, and keeps the other packages usable.
+                PackageInfo damaged = new PackageInfo();
+                damaged.version = "0";
+                result.put(name, damaged);
+            }
         }
         return result;
     }
@@ -346,7 +410,8 @@ class PackageManager {
         Map<String, PackageInfo> infos = installed();
         Map<String, Set<String>> commands = new TreeMap<>();
         for (String name : infos.keySet()) {
-            commands.put(name, commands(Files.readAllBytes(packagesDir.resolve(name).resolve("main.sk"))));
+            Path script = packagesDir.resolve(name).resolve("main.sk");
+            commands.put(name, Files.exists(script) ? commands(Files.readAllBytes(script)) : Set.of());
         }
         for (Download download : downloads) {
             infos.put(download.name(), download.info());
@@ -377,14 +442,15 @@ class PackageManager {
     /** Names and aliases of the commands a script defines, in lower case. */
     static Set<String> commands(byte[] script) {
         Set<String> result = new TreeSet<>();
-        Matcher matcher = COMMAND.matcher(new String(script, StandardCharsets.UTF_8));
+        Matcher matcher = COMMAND.matcher(new String(script, StandardCharsets.UTF_8).replace("\uFEFF", ""));
         while (matcher.find()) {
             String names = matcher.group(1) == null ? matcher.group(2) : matcher.group(1);
             for (String name : names.split(",| and | or ")) {
                 result.add(name.trim().replaceFirst("^/", "").toLowerCase(Locale.ROOT));
             }
         }
-        result.remove("");
+        // An option such as {@cmd} has a value of its own in each script, so equal names mean nothing.
+        result.removeIf(name -> name.isEmpty() || name.contains("{@"));
         return result;
     }
 
@@ -415,46 +481,48 @@ class PackageManager {
     }
 
     boolean isDisabled(String name) {
-        return Files.exists(scriptsDir.resolve("-" + name + ".sk"));
+        return Files.exists(scriptsDir.resolve("-" + name + ".sk")) && !Files.exists(scriptsDir.resolve(name + ".sk"));
     }
 
-    /** Installs or updates a package. Returns the backup of an edited script, or null if there was none. */
-    Path install(Download download) throws IOException {
+    /** Installs or updates a package. Returns the backups of edited scripts. */
+    List<Path> install(Download download) throws IOException {
         String name = download.name();
-        Path backup = backupIfEdited(name);
-        Path packageDir = Files.createDirectories(packagesDir.resolve(name));
-        Files.createDirectories(scriptsDir);
-        Files.write(scriptFile(name), download.script());
-        Files.write(packageDir.resolve("main.sk"), download.script());
-        // Last, because this file is what marks the package as installed at this version.
-        Files.write(packageDir.resolve("package.json"), download.json());
-        return backup;
-    }
-
-    /** Deletes a package. Returns the backup of an edited script, or null if there was none. */
-    Path remove(String name) throws IOException {
-        Path backup = backupIfEdited(name);
-        Files.deleteIfExists(scriptsDir.resolve(name + ".sk"));
-        Files.deleteIfExists(scriptsDir.resolve("-" + name + ".sk"));
+        Path script = scriptsDir.resolve((isDisabled(name) ? "-" : "") + name + ".sk");
+        List<Path> backups = backupIfEdited(name, script);
         Path packageDir = packagesDir.resolve(name);
-        Files.deleteIfExists(packageDir.resolve("main.sk"));
+        write(script, download.script());
+        write(packageDir.resolve("main.sk"), download.script());
+        // Last, because this file is what marks the package as installed at this version.
+        write(packageDir.resolve("package.json"), download.json());
+        return backups;
+    }
+
+    /** Deletes a package. Returns the backups of edited scripts. */
+    List<Path> remove(String name) throws IOException {
+        Path enabled = scriptsDir.resolve(name + ".sk");
+        Path disabled = scriptsDir.resolve("-" + name + ".sk");
+        List<Path> backups = new ArrayList<>(backupIfEdited(name, enabled));
+        backups.addAll(backupIfEdited(name, disabled));
+        Files.deleteIfExists(enabled);
+        Files.deleteIfExists(disabled);
+        Path packageDir = packagesDir.resolve(name);
         Files.deleteIfExists(packageDir.resolve("package.json"));
+        Files.deleteIfExists(packageDir.resolve("main.sk"));
         Files.deleteIfExists(packageDir);
-        return backup;
+        return backups;
     }
 
-    private Path scriptFile(String name) {
-        return scriptsDir.resolve((isDisabled(name) ? "-" : "") + name + ".sk");
-    }
-
-    private Path backupIfEdited(String name) throws IOException {
-        Path script = scriptFile(name);
+    private List<Path> backupIfEdited(String name, Path script) throws IOException {
         Path original = packagesDir.resolve(name).resolve("main.sk");
         if (!Files.exists(script) || (Files.exists(original) && Files.mismatch(script, original) == -1)) {
-            return null;
+            return List.of();
         }
-        // Skript only loads *.sk, so the backup stays inactive.
-        return Files.copy(script, scriptsDir.resolve(name + ".sk.bak"), StandardCopyOption.REPLACE_EXISTING);
+        // Skript only loads *.sk, so a backup stays inactive. An earlier backup is never overwritten.
+        Path backup = scriptsDir.resolve(name + ".sk.bak");
+        for (int i = 2; Files.exists(backup); i++) {
+            backup = scriptsDir.resolve(name + ".sk.bak" + i);
+        }
+        return List.of(Files.copy(script, backup));
     }
 
     // ---- Versions ----
