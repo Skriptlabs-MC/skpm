@@ -1,2 +1,18 @@
-repo-url: "https://raw.githubusercontent.com/SkriptLabs-MC/skpm-skripts/main"
+# Where packages come from. Any host with the same file layout works.
+repo-url: "https://sk.efenow.xyz/repo"
+
+# Website used for package pages and statistics. Empty turns that off.
+site-url: "https://sk.efenow.xyz"
+
+# Network timeout in milliseconds.
 timeout: 5000
+
+# Public key of the repository (Base64). When set, SKPM only accepts an index signed with the matching private key.
+public-key: ""
+
+# Look for package updates at startup and every 6 hours, and tell admins when they join.
+update-check: true
+
+# Send anonymous usage data to site-url once a day: a random server ID, the installed packages with their versions,
+# and the SKPM, Skript and server versions. Off unless you turn it on.
+telemetry: false
