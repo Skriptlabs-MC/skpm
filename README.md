@@ -8,16 +8,25 @@ Its goal is simple: stop manually downloading ZIP files, moving folders, and res
 
 ## ✨ Features
 
-- 📦 List available packages  
+- 📦 List and search available packages  
+- 📥 Install, update and remove packages without a restart  
+- 🧩 Automatic dependency installation, with Skript, plugin and server version checks  
 - 🌐 Centralized repository support  
 - ⚡ Lightweight and fast  
 - 🧠 Modular and extensible design  
 - 🛠️ Developer-friendly architecture  
-- 🔌 Designed for future web and API integrations  
+- ⚔️ Refuses packages that conflict with an installed one  
+- 🔐 Verifies downloads against the hashes, and optionally the signature, of the repository index  
+- 📦 Keeps a cache, so packages downloaded before still install while the repository is offline  
+- 🔔 Tells admins about package updates  
+- 🧠 Recommends packages based on what is installed  
+- 🌐 Shows ratings and download counts from the website  
 
 ---
 
 ## 🚀 Installation
+
+Requires a Spigot or Paper server 1.20+ with [Skript](https://github.com/SkriptLang/Skript/releases) installed.
 
 1. Download the latest release from the **Releases** page  
 2. Drop the JAR into your `plugins/` folder  
@@ -36,62 +45,44 @@ Its goal is simple: stop manually downloading ZIP files, moving folders, and res
 |--------|-------------|
 | `/skpm` | Show the help menu |
 | `/skpm list` | List available packages |
+| `/skpm search <text>` | Search packages by name, description or tag |
+| `/skpm info <package>` | Show details, scan result and statistics |
+| `/skpm recommend` | Suggest packages that fit the installed ones |
+| `/skpm install <package>` | Install a package and the packages it depends on |
+| `/skpm update` | Update all installed packages |
+| `/skpm remove <package>` | Remove a package |
 | `/skpm repo` | Show the active repository URL |
+
+All commands need the `skpm.admin` permission, which operators have by default.
+
+Scripts are installed to `plugins/Skript/scripts/skpm/`. If you edited an installed script, updating or removing it
+saves your version next to it as `<package>.sk.bak`, then `.bak2` and so on.
 
 ---
 
 ## 🌍 Repository
 
-SKPM currently uses a centralized index hosted by SkriptLabs:
-
-```
-https://github.com/Skriptlabs-MC/skpm-skripts
-```
-
-This design enables advanced features such as:
-- Package search  
-- Automatic installation  
-- Version management  
-- Dependency handling  
-- Analytics and usage tracking  
+Packages come from [skpm-skripts](https://github.com/Skriptlabs-MC/skpm-skripts), served through
+[sk.efenow.xyz](https://sk.efenow.xyz), where you can also browse, rate and review them. To publish your own package,
+see that repository's contributing guide.
 
 ---
 
-## 🛣️ Roadmap
+## ⚙️ Configuration
 
-Planned features and long-term goals:
+`plugins/SKPM/config.yml`, read at server start:
 
-### Core Package Management
-- 🔍 `/skpm search <name>` — Search for packages in the repository  
-- 📥 `/skpm install <package>` — Install packages directly from the index  
-- 🔄 `/skpm update` — Update installed packages  
-- 🗑️ `/skpm remove <package>` — Uninstall packages cleanly  
-- 📦 Local package cache system  
-- 🧩 Dependency resolution and conflict detection  
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `repo-url` | `https://sk.efenow.xyz/repo` | Package source. Any host with the same file layout works, for example `https://raw.githubusercontent.com/Skriptlabs-MC/skpm-skripts/main` |
+| `site-url` | `https://sk.efenow.xyz` | Website for statistics and package pages. Empty turns that off |
+| `timeout` | `5000` | Network timeout in milliseconds |
+| `public-key` | empty | When set, only an index signed with the matching private key is accepted |
+| `update-check` | `true` | Look for updates at startup and every 6 hours |
+| `telemetry` | `false` | Send anonymous usage data once a day |
 
-### SkriptLabs Web Integration
-- 🌐 Full integration with the **SkriptLabs website**  
-- 🔑 Account-based authentication for developers  
-- 📊 Live **download counts and usage statistics**  
-- 🏷️ Package pages with versions, changelogs, and metadata  
-- ⭐ Ratings and reviews system  
-
-### Moderation & Security
-- 🤖 **AI-powered package moderation** (malicious code detection, quality checks, policy enforcement)  
-- 🛡️ Automated scanning for unsafe or suspicious scripts  
-- 📜 Package verification and signing system  
-
-### Developer Tools
-- 🧪 CLI tools for package publishing  
-- 🚀 One-command upload to SkriptLabs repository  
-- 📝 Automatic changelog generation  
-- 🔄 CI/CD integration support  
-
-### Server & Community Features
-- 📡 Telemetry system (opt-in) for anonymous usage insights  
-- 🌍 Custom repository support (self-hosted indexes)  
-- 🔔 Update notifications in-game  
-- 🧠 Smart recommendations based on installed packages  
+With telemetry on, SKPM sends a random server ID, the installed packages with their versions, and the SKPM, Skript and
+server versions. Nothing else is sent. Delete `plugins/SKPM/telemetry-id` to get a new ID.
 
 ---
 
@@ -106,7 +97,7 @@ Requirements:
 Build the project:
 
 ```
-mvn3 clean package
+mvn clean package
 ```
 
 The compiled JAR will be located in:
@@ -114,6 +105,9 @@ The compiled JAR will be located in:
 ```
 target/
 ```
+
+To publish a release, push a tag that matches the version in `pom.xml`, such as `v1.0.0`. GitHub Actions builds the JAR
+and attaches it to the release.
 
 ---
 
