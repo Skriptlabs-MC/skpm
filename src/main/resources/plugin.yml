@@ -3,8 +3,15 @@ version: 1.0.0
 main: dev.skriptlabs.skpm.SkpmPlugin
 api-version: 1.20
 author: SkriptLabs
+depend: [Skript]
 
 commands:
   skpm:
     description: SkriptLabs Package Manager
-    usage: /skpm [list|repo]
+    usage: /skpm [list|search|install|update|remove|repo]
+    permission: skpm.admin
+
+permissions:
+  skpm.admin:
+    description: Allows listing, installing, updating and removing packages
+    default: op

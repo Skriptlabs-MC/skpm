@@ -8,7 +8,9 @@ Its goal is simple: stop manually downloading ZIP files, moving folders, and res
 
 ## ✨ Features
 
-- 📦 List available packages  
+- 📦 List and search available packages  
+- 📥 Install, update and remove packages without a restart  
+- 🧩 Automatic dependency installation, with Skript, plugin and server version checks  
 - 🌐 Centralized repository support  
 - ⚡ Lightweight and fast  
 - 🧠 Modular and extensible design  
@@ -18,6 +20,8 @@ Its goal is simple: stop manually downloading ZIP files, moving folders, and res
 ---
 
 ## 🚀 Installation
+
+Requires a Spigot or Paper server 1.20+ with [Skript](https://github.com/SkriptLang/Skript/releases) installed.
 
 1. Download the latest release from the **Releases** page  
 2. Drop the JAR into your `plugins/` folder  
@@ -36,7 +40,16 @@ Its goal is simple: stop manually downloading ZIP files, moving folders, and res
 |--------|-------------|
 | `/skpm` | Show the help menu |
 | `/skpm list` | List available packages |
+| `/skpm search <text>` | Search packages by name, description or tag |
+| `/skpm install <package>` | Install a package and the packages it depends on |
+| `/skpm update` | Update all installed packages |
+| `/skpm remove <package>` | Remove a package |
 | `/skpm repo` | Show the active repository URL |
+
+All commands need the `skpm.admin` permission, which operators have by default.
+
+Scripts are installed to `plugins/Skript/scripts/skpm/`. If you edited an installed script, updating or removing it
+saves your version next to it as `<package>.sk.bak`.
 
 ---
 
@@ -48,12 +61,8 @@ SKPM currently uses a centralized index hosted by SkriptLabs:
 https://github.com/Skriptlabs-MC/skpm-skripts
 ```
 
-This design enables advanced features such as:
-- Package search  
-- Automatic installation  
-- Version management  
-- Dependency handling  
-- Analytics and usage tracking  
+To use another repository with the same file layout, change `repo-url` in `plugins/SKPM/config.yml` and restart.
+`timeout` is the network timeout in milliseconds.
 
 ---
 
@@ -62,12 +71,8 @@ This design enables advanced features such as:
 Planned features and long-term goals:
 
 ### Core Package Management
-- 🔍 `/skpm search <name>` — Search for packages in the repository  
-- 📥 `/skpm install <package>` — Install packages directly from the index  
-- 🔄 `/skpm update` — Update installed packages  
-- 🗑️ `/skpm remove <package>` — Uninstall packages cleanly  
-- 📦 Local package cache system  
-- 🧩 Dependency resolution and conflict detection  
+- 📦 Offline package cache  
+- ⚔️ Detection of packages that conflict with each other  
 
 ### SkriptLabs Web Integration
 - 🌐 Full integration with the **SkriptLabs website**  
@@ -89,7 +94,6 @@ Planned features and long-term goals:
 
 ### Server & Community Features
 - 📡 Telemetry system (opt-in) for anonymous usage insights  
-- 🌍 Custom repository support (self-hosted indexes)  
 - 🔔 Update notifications in-game  
 - 🧠 Smart recommendations based on installed packages  
 
@@ -106,7 +110,7 @@ Requirements:
 Build the project:
 
 ```
-mvn3 clean package
+mvn clean package
 ```
 
 The compiled JAR will be located in:
